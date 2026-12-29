@@ -4,9 +4,9 @@ import { existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { TMP_DIR } from './core/config/storage.js'
-import { IMAGE_TOOLS, detectFormat, describeOutput, runImageTool } from './core/services/imageService.js'
-import { mergePdfs, imagesToPdf } from './core/services/pdfService.js'
-import { detectDocType, convertWordToPdf, compressPdf } from './core/services/documentService.js'
+import { IMAGE_TOOLS, detectFormat, describeOutput, runImageTool, resizeImage } from './core/services/imageService.js'
+import { mergePdfs, imagesToPdf, splitPdf, editPdf } from './core/services/pdfService.js'
+import { detectDocType, convertWordToPdf, compressPdf, protectPdf } from './core/services/documentService.js'
 import { zipFiles } from './core/services/zipService.js'
 
 // Ghostscript's Windows installer does not add itself to PATH, so look for it.
@@ -34,6 +34,13 @@ async function one(tool, file, opts) {
     return { path: out, name: `${base}${tool === 'compress-pdf' ? '-compressed' : ''}.pdf` }
   }
   const inputFormat = await detectFormat(file.path)
+  if (tool === 'resize-image') {
+    if (!['jpeg', 'png', 'webp', 'heic'].includes(inputFormat)) throw new Error(`"${file.name}" is not a supported image.`)
+    const ext = { jpeg: 'jpg', heic: 'jpg', png: 'png', webp: 'webp' }[inputFormat]
+    const out = tmp(ext)
+    await resizeImage({ inputPath: file.path, outputPath: out, inputFormat, ...opts })
+    return { path: out, name: `${base}-resized.${ext}` }
+  }
   if (!IMAGE_TOOLS[tool]?.accepts.includes(inputFormat)) throw new Error(`"${file.name}" is not a supported image.`)
   const { ext } = describeOutput(tool, inputFormat, opts.target)
   const out = tmp(ext)
@@ -51,7 +58,15 @@ ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
     }
     let result
     let parts
-    if (tool === 'merge-pdf' || tool === 'images-to-pdf') {
+    if (tool === 'edit-pdf' || tool === 'protect-pdf') {
+      const suffix = tool === 'edit-pdf' ? 'edited' : 'protected'
+      result = { path: tmp('pdf'), name: `${path.parse(inputs[0].name).name}-${suffix}.pdf` }
+      if (tool === 'edit-pdf') await editPdf(inputs[0].path, result.path, opts)
+      else await protectPdf({ inputPath: inputs[0].path, outputPath: result.path, password: opts.password })
+    } else if (tool === 'split-pdf') {
+      result = { path: tmp('pdf'), name: `${path.parse(inputs[0].name).name}-pages.pdf` }
+      await splitPdf(inputs[0].path, result.path, opts.pages)
+    } else if (tool === 'merge-pdf' || tool === 'images-to-pdf') {
       result = { path: tmp('pdf'), name: tool === 'merge-pdf' ? 'merged.pdf' : 'images.pdf' }
       const run = tool === 'merge-pdf' ? mergePdfs : imagesToPdf
       await run(inputs.map((i) => i.path), result.path)
@@ -92,12 +107,22 @@ ipcMain.handle('preview', async (_e, id, index = 0) => {
 ipcMain.handle('save', async (_e, id) => {
   const job = jobs.get(id)
   if (!job) return
-  const { filePath } = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), job.name) })
+  const { filePath } = await dialog.showSaveDialog({ defaultPath: path.join(await lastFolder(), job.name) })
   if (!filePath) return
   await fs.copyFile(job.path, filePath)
+  await fs.writeFile(settingsFile(), JSON.stringify({ folder: path.dirname(filePath) }))
   const item = { id: randomUUID(), path: filePath, date: Date.now() }
   await writeHistory([item, ...(await readHistory()).filter((h) => h.path !== filePath)].slice(0, 100))
 })
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json')
+const lastFolder = async () => {
+  try {
+    const { folder } = JSON.parse(await fs.readFile(settingsFile(), 'utf8'))
+    if (existsSync(folder)) return folder
+  } catch { /* first run */ }
+  return app.getPath('downloads')
+}
 
 // History holds only where each result was saved, never the file contents.
 const historyFile = () => path.join(app.getPath('userData'), 'history.json')
@@ -131,6 +156,8 @@ const HELPERS = {
     found: () => (process.env.GS_PATH ? existsSync(process.env.GS_PATH) : onPath('gswin64c.exe')),
   },
 }
+HELPERS['protect-pdf'] = HELPERS['compress-pdf']
+
 ipcMain.handle('missing', (_e, tool) => {
   const helper = process.platform === 'win32' && HELPERS[tool]
   return helper && !helper.found() ? { name: helper.name, url: helper.url } : null

@@ -12,7 +12,6 @@ import {
 } from 'lucide-react'
 
 import Preview, { Thumb } from '../components/Preview'
-import AppHeader from '../components/AppHeader'
 import { useAuth } from '../context/AuthContext'
 import { toolById } from '../tools'
 import {
@@ -58,7 +57,7 @@ function ToolWorkspace({ toolId }) {
   const [missing, setMissing] = useState(null)
 
   useEffect(() => {
-    window.fileforge.missing(toolId).then(setMissing)
+    window.fileforge.missing?.(toolId).then(setMissing).catch(() => {})
   }, [toolId])
 
   useEffect(() => {
@@ -193,7 +192,6 @@ function ToolWorkspace({ toolId }) {
 
   return (
     <div className="min-h-dvh bg-slate-50">
-      <AppHeader />
 
       <main className="mx-auto max-w-2xl px-6 py-10">
         <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{tool.title}</h1>

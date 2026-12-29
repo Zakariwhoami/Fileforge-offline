@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import sharp from 'sharp'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, degrees } from 'pdf-lib'
 import { detectFormat, loadSource } from './imageService.js'
 
 const A4 = [595.28, 841.89] // points
@@ -49,4 +49,43 @@ export async function imagesToPdf(paths, outputPath) {
   }
 
   await fs.writeFile(outputPath, await pdf.save())
+}
+
+// "1-3, 5" becomes [0, 1, 2, 4]. Pages stay in the order typed.
+export function parsePages(text, total) {
+  const pages = []
+  for (const part of String(text).split(',')) {
+    const match = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/)
+    const from = Number(match?.[1])
+    const to = Number(match?.[2] ?? match?.[1])
+    if (!match || from < 1 || to < from || to > total) {
+      throw new Error(`Enter pages from 1 to ${total}, for example 1-3, 5.`)
+    }
+    for (let n = from; n <= to; n++) pages.push(n - 1)
+  }
+  return pages
+}
+
+export async function splitPdf(inputPath, outputPath, text) {
+  const source = await PDFDocument.load(await fs.readFile(inputPath))
+  const result = await PDFDocument.create()
+  const copied = await result.copyPages(source, parsePages(text, source.getPageCount()))
+  copied.forEach((page) => result.addPage(page))
+  await fs.writeFile(outputPath, await result.save())
+}
+
+export async function editPdf(inputPath, outputPath, { remove, angle, rotate }) {
+  const source = await PDFDocument.load(await fs.readFile(inputPath))
+  const total = source.getPageCount()
+  const gone = new Set(remove?.trim() ? parsePages(remove, total) : [])
+  const turn = new Set(rotate?.trim() ? parsePages(rotate, total) : source.getPageIndices())
+  const keep = source.getPageIndices().filter((i) => !gone.has(i))
+  if (!keep.length) throw new Error('You cannot delete every page.')
+  const result = await PDFDocument.create()
+  const copied = await result.copyPages(source, keep)
+  copied.forEach((page, n) => {
+    if (Number(angle) && turn.has(keep[n])) page.setRotation(degrees((page.getRotation().angle + Number(angle)) % 360))
+    result.addPage(page)
+  })
+  await fs.writeFile(outputPath, await result.save())
 }

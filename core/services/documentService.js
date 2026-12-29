@@ -135,3 +135,22 @@ export async function compressPdf({ inputPath, outputPath, level }) {
   const [before, after] = await Promise.all([fs.stat(inputPath), fs.stat(outputPath)])
   if (after.size >= before.size) await fs.copyFile(inputPath, outputPath)
 }
+
+
+export async function protectPdf({ inputPath, outputPath, password }) {
+  if (!/^[\x21-\x7e]{4,32}$/.test(password || '')) {
+    throw new Error('Use 4 to 32 letters, numbers or symbols, with no spaces.')
+  }
+  try {
+    await runBinary(
+      ghostscriptPath(),
+      ['-dSAFER', '-dBATCH', '-dNOPAUSE', '-dQUIET', '-sDEVICE=pdfwrite', '-dEncryptionR=3', '-dKeyLength=128',
+        `-sOwnerPassword=${password}`, `-sUserPassword=${password}`, `-sOutputFile=${outputPath}`, inputPath],
+      120_000
+    )
+  } catch (err) {
+    if (err.code === 'TOOL_MISSING') throw err
+    // The original error repeats the command, which contains the password.
+    throw new Error('Could not protect this PDF. It may be damaged or already protected.')
+  }
+}

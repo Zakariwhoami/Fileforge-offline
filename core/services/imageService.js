@@ -78,3 +78,17 @@ export async function runImageTool({ tool, inputPath, outputPath, inputFormat, q
 
   await image.toFile(outputPath)
 }
+
+// Keeps the shape of the picture and never enlarges it.
+export async function resizeImage({ inputPath, outputPath, inputFormat, size, unit }) {
+  const source = await loadSource(inputPath, inputFormat)
+  const meta = await sharp(source, { limitInputPixels: MAX_PIXELS }).metadata()
+  const original = meta.orientation >= 5 ? meta.height : meta.width
+  const width = Math.max(1, Math.round(unit === '%' ? (original * Number(size)) / 100 : Number(size)))
+  const format = inputFormat === 'heic' ? 'jpeg' : inputFormat
+  await sharp(source, { limitInputPixels: MAX_PIXELS })
+    .rotate()
+    .resize({ width, withoutEnlargement: true })
+    .toFormat(format, { quality: 90 })
+    .toFile(outputPath)
+}

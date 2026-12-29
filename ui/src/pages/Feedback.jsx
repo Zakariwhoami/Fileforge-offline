@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import AppHeader from '../components/AppHeader'
 
 const EMAIL = 'zakariaxwhoami44936@gmail.com'
 
@@ -10,7 +9,6 @@ export default function Feedback() {
 
   return (
     <div className="min-h-dvh bg-slate-50">
-      <AppHeader />
       <main className="mx-auto max-w-2xl px-6 py-10">
         <h1 className="text-3xl font-semibold text-slate-900">Send feedback</h1>
         <p className="mt-2 text-slate-600">
