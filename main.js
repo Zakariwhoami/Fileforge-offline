@@ -85,7 +85,26 @@ ipcMain.handle('save', async (_e, id) => {
   const job = jobs.get(id)
   if (!job) return
   const { filePath } = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), job.name) })
-  if (filePath) await fs.copyFile(job.path, filePath)
+  if (!filePath) return
+  await fs.copyFile(job.path, filePath)
+  const item = { id: randomUUID(), path: filePath, date: Date.now() }
+  await writeHistory([item, ...(await readHistory()).filter((h) => h.path !== filePath)].slice(0, 100))
+})
+
+// History holds only where each result was saved, never the file contents.
+const historyFile = () => path.join(app.getPath('userData'), 'history.json')
+const readHistory = async () => {
+  try { return JSON.parse(await fs.readFile(historyFile(), 'utf8')) } catch { return [] }
+}
+const writeHistory = (list) => fs.writeFile(historyFile(), JSON.stringify(list))
+
+ipcMain.handle('history', async () =>
+  (await readHistory()).map((h) => ({ ...h, name: path.basename(h.path), exists: existsSync(h.path) })))
+ipcMain.handle('forget', async (_e, id) =>
+  writeHistory(id ? (await readHistory()).filter((h) => h.id !== id) : []))
+ipcMain.handle('reveal', async (_e, id) => {
+  const item = (await readHistory()).find((h) => h.id === id)
+  if (item && existsSync(item.path)) shell.showItemInFolder(item.path)
 })
 
 // Only these links may leave the app. They open in the user's browser or mail program.

@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route, Link } from 'react-router-dom'
 import AppHeader from './components/AppHeader'
 import Tool from './pages/Tool'
 import Feedback from './pages/Feedback'
+import History from './components/History'
 import { tools } from './tools'
 
 function Home() {
@@ -26,12 +27,15 @@ export default function App() {
   return (
     <HashRouter>
       <div className="shell">
+      <div className="body">
+      <History />
       <div className="page">
       <Routes>
         <Route path="/tools/:toolId" element={<Tool />} />
         <Route path="/feedback" element={<Feedback />} />
         <Route path="*" element={<Home />} />
       </Routes>
+      </div>
       </div>
       <footer className="flex flex-wrap justify-center gap-3 border-t border-slate-200 bg-surface px-6 py-3 text-sm text-slate-500">
         <span>© 2026 Created by Zakaria</span>

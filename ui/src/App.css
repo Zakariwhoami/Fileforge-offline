@@ -5,3 +5,5 @@ html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .shell { display: flex; flex-direction: column; height: 100%; }
 .page { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: none; }
 .page > .min-h-dvh { min-height: 100%; }
+.body { flex: 1; min-height: 0; display: flex; }
+.body > .page { min-width: 0; }

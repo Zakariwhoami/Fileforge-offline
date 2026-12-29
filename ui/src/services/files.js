@@ -15,4 +15,7 @@ export async function processFile({ files, ...options }) {
   if (res.error) throw new Error(res.error)
   return { job: res.job, usage }
 }
-export const downloadJob = (job) => window.fileforge.save(job.id)
+export async function downloadJob(job) {
+  await window.fileforge.save(job.id)
+  window.dispatchEvent(new Event('history-changed'))
+}

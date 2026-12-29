@@ -15,6 +15,9 @@ export default function AppHeader() {
         <Link to="/" className="text-lg font-semibold text-slate-900">FileForge</Link>
       </div>
       <div className="flex items-center gap-4">
+        <button onClick={() => window.dispatchEvent(new Event('toggle-history'))} className="font-medium text-link hover:underline">
+          History
+        </button>
         <Link to="/feedback" className="font-medium text-link hover:underline">Feedback</Link>
         <ThemeToggle />
       </div>
