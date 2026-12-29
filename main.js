@@ -1,0 +1,116 @@
+import { app, BrowserWindow, ipcMain, dialog, session, shell } from 'electron'
+import fs from 'node:fs/promises'
+import { existsSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { TMP_DIR } from './core/config/storage.js'
+import { IMAGE_TOOLS, detectFormat, describeOutput, runImageTool } from './core/services/imageService.js'
+import { mergePdfs, imagesToPdf } from './core/services/pdfService.js'
+import { detectDocType, convertWordToPdf, compressPdf } from './core/services/documentService.js'
+import { zipFiles } from './core/services/zipService.js'
+
+// Ghostscript's Windows installer does not add itself to PATH, so look for it.
+if (process.platform === 'win32' && !process.env.GS_PATH) {
+  const root = 'C:\\Program Files\\gs'
+  if (existsSync(root)) {
+    const found = readdirSync(root).sort().reverse()
+      .map((v) => path.join(root, v, 'bin', 'gswin64c.exe')).find((p) => existsSync(p))
+    if (found) process.env.GS_PATH = found
+  }
+}
+
+const jobs = new Map()
+const tmp = (ext) => path.join(TMP_DIR, `${randomUUID()}.${ext}`)
+
+async function one(tool, file, opts) {
+  const base = path.parse(file.name).name
+  if (tool === 'word-to-pdf' || tool === 'compress-pdf') {
+    const type = await detectDocType(file.path)
+    const ok = tool === 'compress-pdf' ? type === 'pdf' : type === 'docx' || type === 'doc'
+    if (!ok) throw new Error(`"${file.name}" is not a supported file.`)
+    const out = tmp('pdf')
+    if (tool === 'compress-pdf') await compressPdf({ inputPath: file.path, outputPath: out, level: opts.level })
+    else await convertWordToPdf({ inputPath: file.path, type, outputPath: out })
+    return { path: out, name: `${base}${tool === 'compress-pdf' ? '-compressed' : ''}.pdf` }
+  }
+  const inputFormat = await detectFormat(file.path)
+  if (!IMAGE_TOOLS[tool]?.accepts.includes(inputFormat)) throw new Error(`"${file.name}" is not a supported image.`)
+  const { ext } = describeOutput(tool, inputFormat, opts.target)
+  const out = tmp(ext)
+  await runImageTool({ tool, inputPath: file.path, outputPath: out, inputFormat, ...opts })
+  return { path: out, name: `${base}${tool === 'compress-image' ? '-compressed' : ''}.${ext}` }
+}
+
+ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
+  const inputs = []
+  try {
+    for (const f of files) {
+      const p = tmp('input')
+      await fs.writeFile(p, Buffer.from(f.data))
+      inputs.push({ name: f.name, path: p })
+    }
+    let result
+    if (tool === 'merge-pdf' || tool === 'images-to-pdf') {
+      result = { path: tmp('pdf'), name: tool === 'merge-pdf' ? 'merged.pdf' : 'images.pdf' }
+      const run = tool === 'merge-pdf' ? mergePdfs : imagesToPdf
+      await run(inputs.map((i) => i.path), result.path)
+    } else {
+      const outs = []
+      for (const input of inputs) outs.push(await one(tool, input, opts))
+      if (outs.length === 1) result = outs[0]
+      else {
+        result = { path: tmp('zip'), name: 'fileforge-files.zip' }
+        const entries = outs.map((o, i) => ({ path: o.path, name: `${i + 1}-${o.name}` }))
+        await zipFiles(entries, result.path)
+      }
+    }
+    const id = randomUUID()
+    jobs.set(id, result)
+    return { job: {
+      id, outputName: result.name,
+      inputBytes: files.reduce((s, f) => s + f.data.byteLength, 0),
+      outputBytes: (await fs.stat(result.path)).size,
+    } }
+  } catch (err) {
+    const message = err.code === 'TOOL_MISSING'
+      ? 'This tool needs LibreOffice (Word to PDF) or Ghostscript (Compress PDF). Install it, then restart FileForge.'
+      : err.message
+    return { error: message }
+  } finally {
+    await Promise.all(inputs.map((i) => fs.rm(i.path, { force: true })))
+  }
+})
+
+ipcMain.handle('save', async (_e, id) => {
+  const job = jobs.get(id)
+  if (!job) return
+  const { filePath } = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), job.name) })
+  if (filePath) await fs.copyFile(job.path, filePath)
+})
+
+// Only these links may leave the app. They open in the user's browser or mail program.
+const EMAIL = 'mailto:zakariaxwhoami44936@gmail.com'
+ipcMain.handle('open', (_e, url) => {
+  if (url === 'https://github.com/Zakariwhoami' || url === EMAIL || url.startsWith(`${EMAIL}?`)) {
+    return shell.openExternal(url)
+  }
+})
+
+app.whenReady().then(() => {
+  // Block all internet traffic: the app only loads its own files.
+  session.defaultSession.webRequest.onBeforeRequest(
+    { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+    (_d, done) => done({ cancel: true })
+  )
+  const win = new BrowserWindow({
+    width: 1100, height: 780, autoHideMenuBar: true,
+    icon: path.join(import.meta.dirname, 'build', 'icon.png'),
+    webPreferences: { preload: path.join(import.meta.dirname, 'preload.cjs') },
+  })
+  win.loadFile(path.join(import.meta.dirname, 'dist', 'index.html'))
+})
+
+app.on('window-all-closed', () => app.quit())
+app.on('will-quit', () => {
+  for (const job of jobs.values()) fs.rm(job.path, { force: true }).catch(() => {})
+})

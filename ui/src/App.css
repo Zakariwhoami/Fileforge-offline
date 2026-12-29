@@ -1,0 +1,7 @@
+/* Intentionally empty. Styling is done with Tailwind classes. */
+
+/* The window itself never scrolls: header and page share the height left above the footer. */
+html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.shell { display: flex; flex-direction: column; height: 100%; }
+.page { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: none; }
+.page > .min-h-dvh { min-height: 100%; }
