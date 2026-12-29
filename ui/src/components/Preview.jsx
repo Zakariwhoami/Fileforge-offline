@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { File as FileIcon } from 'lucide-react'
 import { formatBytes } from '../services/files'
 
-const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', pdf: 'application/pdf' }
+const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }
 
 function useUrl(blob) {
   const [url, setUrl] = useState('')
@@ -37,8 +37,7 @@ export default function Preview({ job, original }) {
 
   const after = useUrl(result?.blob)
   const source = useUrl(original?.type.startsWith('image/') ? original : null)
-  if (!result || !after) return null
-  const isImage = result.type?.startsWith('image/')
+  if (!result || !after || !result.type?.startsWith('image/')) return null
 
   return (
     <div className="mt-4">
@@ -53,7 +52,7 @@ export default function Preview({ job, original }) {
           ))}
         </ul>
       )}
-      {isImage && source && (
+      {source && (
         <div className="mb-2 flex gap-2 text-sm">
           {[true, false].map((v) => (
             <button key={String(v)} onClick={() => setBefore(v)} aria-pressed={before === v} className={`rounded-lg border px-3 py-1 ${before === v ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 text-slate-700'}`}>
@@ -62,11 +61,7 @@ export default function Preview({ job, original }) {
           ))}
         </div>
       )}
-      {isImage ? (
-        <img src={before && source ? source : after} alt="Preview" className="mx-auto max-h-80 max-w-full rounded-xl object-contain" />
-      ) : (
-        <iframe src={after} title="PDF preview" className="h-96 w-full rounded-xl border border-slate-200" />
-      )}
+      <img src={before && source ? source : after} alt="Preview" className="mx-auto max-h-80 max-w-full rounded-xl object-contain" />
       <p className="mt-1 text-xs text-slate-500">{result.name}, {formatBytes(result.blob.size)}</p>
     </div>
   )

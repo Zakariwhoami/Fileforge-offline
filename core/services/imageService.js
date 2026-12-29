@@ -9,6 +9,7 @@ export const TARGET_FORMATS = ['jpeg', 'png', 'webp']
 export const IMAGE_TOOLS = {
   'compress-image': { accepts: ['jpeg', 'png', 'webp'] },
   'convert-image': { accepts: ['jpeg', 'png', 'webp', 'heic'] }, // target chosen by the user
+  'resize-image': { accepts: ['jpeg', 'png', 'webp', 'heic'] },
   'heic-to-jpg': { accepts: ['heic'], output: 'jpeg' },
   'jpg-to-png': { accepts: ['jpeg'], output: 'png' },
   'png-to-jpg': { accepts: ['png'], output: 'jpeg' },
@@ -48,12 +49,29 @@ export async function loadSource(inputPath, inputFormat) {
 }
 
 export function describeOutput(tool, inputFormat, target) {
-  const format =
-    IMAGE_TOOLS[tool].output || (tool === 'convert-image' ? target : inputFormat)
+  let format = IMAGE_TOOLS[tool].output || (tool === 'convert-image' ? target : inputFormat)
+  if (format === 'heic') format = 'jpeg' // resized iPhone photos are saved as JPG
   return { format, ext: EXT[format] }
 }
 
-export async function runImageTool({ tool, inputPath, outputPath, inputFormat, quality, target }) {
+// A percentage wins over width and height. With only one side given, the shape is kept.
+// With both, the picture fits inside that box without stretching.
+async function resizeOptions(source, { width, height, percent }) {
+  const meta = await sharp(source, { limitInputPixels: MAX_PIXELS }).metadata()
+  const size = meta.autoOrient || meta // phone photos may be stored sideways
+  const scale = Number(percent) / 100
+  const w = scale ? Math.max(1, Math.round(size.width * scale)) : Math.round(Number(width)) || undefined
+  const h = scale ? undefined : Math.round(Number(height)) || undefined
+
+  if (!w && !h) throw new Error('Type a width, a height or a percentage.')
+  const factor = Math.min(w ? w / size.width : Infinity, h ? h / size.height : Infinity)
+  if (factor < 0 || size.width * size.height * factor * factor > MAX_PIXELS) {
+    throw new Error('That size is not possible. Choose smaller numbers.')
+  }
+  return { width: w, height: h, fit: 'inside' }
+}
+
+export async function runImageTool({ tool, inputPath, outputPath, inputFormat, quality, target, ...size }) {
   const { format } = describeOutput(tool, inputFormat, target)
   const compressing = tool === 'compress-image'
   const q = Math.min(100, Math.max(10, Number(quality) || 75))
@@ -62,6 +80,8 @@ export async function runImageTool({ tool, inputPath, outputPath, inputFormat, q
 
   // .rotate() applies EXIF orientation. Sharp drops other metadata by default.
   let image = sharp(source, { limitInputPixels: MAX_PIXELS }).rotate()
+
+  if (tool === 'resize-image') image = image.resize(await resizeOptions(source, size))
 
   if (format === 'jpeg') {
     // JPG has no transparency, so fill transparent areas with white.
@@ -77,18 +97,4 @@ export async function runImageTool({ tool, inputPath, outputPath, inputFormat, q
   }
 
   await image.toFile(outputPath)
-}
-
-// Keeps the shape of the picture and never enlarges it.
-export async function resizeImage({ inputPath, outputPath, inputFormat, size, unit }) {
-  const source = await loadSource(inputPath, inputFormat)
-  const meta = await sharp(source, { limitInputPixels: MAX_PIXELS }).metadata()
-  const original = meta.orientation >= 5 ? meta.height : meta.width
-  const width = Math.max(1, Math.round(unit === '%' ? (original * Number(size)) / 100 : Number(size)))
-  const format = inputFormat === 'heic' ? 'jpeg' : inputFormat
-  await sharp(source, { limitInputPixels: MAX_PIXELS })
-    .rotate()
-    .resize({ width, withoutEnlargement: true })
-    .toFormat(format, { quality: 90 })
-    .toFile(outputPath)
 }

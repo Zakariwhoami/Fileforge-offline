@@ -4,9 +4,10 @@ import { existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { TMP_DIR } from './core/config/storage.js'
-import { IMAGE_TOOLS, detectFormat, describeOutput, runImageTool, resizeImage } from './core/services/imageService.js'
-import { mergePdfs, imagesToPdf, splitPdf, editPdf } from './core/services/pdfService.js'
-import { detectDocType, convertWordToPdf, compressPdf, protectPdf } from './core/services/documentService.js'
+import { IMAGE_TOOLS, detectFormat, describeOutput, runImageTool } from './core/services/imageService.js'
+import { mergePdfs, imagesToPdf } from './core/services/pdfService.js'
+import { detectDocType, convertWordToPdf, compressPdf } from './core/services/documentService.js'
+import { countPages, splitPdf, editPdf, protectPdf } from './core/services/pdfEditService.js'
 import { zipFiles } from './core/services/zipService.js'
 
 // Ghostscript's Windows installer does not add itself to PATH, so look for it.
@@ -19,11 +20,30 @@ if (process.platform === 'win32' && !process.env.GS_PATH) {
   }
 }
 
+// qpdf installs into a folder named after its version, so look for it too.
+if (process.platform === 'win32' && !process.env.QPDF_PATH) {
+  const root = 'C:\\Program Files'
+  const found = readdirSync(root).filter((n) => /^qpdf/i.test(n)).sort().reverse()
+    .map((n) => path.join(root, n, 'bin', 'qpdf.exe')).find((p) => existsSync(p))
+  if (found) process.env.QPDF_PATH = found
+}
+
 const jobs = new Map()
 const tmp = (ext) => path.join(TMP_DIR, `${randomUUID()}.${ext}`)
 
 async function one(tool, file, opts) {
   const base = path.parse(file.name).name
+  if (['split-pdf', 'edit-pdf', 'protect-pdf'].includes(tool)) {
+    if (await detectDocType(file.path) !== 'pdf') throw new Error(`"${file.name}" is not a supported file.`)
+    if (tool === 'split-pdf') {
+      const parts = await splitPdf(file.path, opts.ranges, () => tmp('pdf'))
+      return parts.map((p) => ({ path: p.path, name: `${base}-${p.label}.pdf` }))
+    }
+    const out = tmp('pdf')
+    if (tool === 'edit-pdf') await editPdf(file.path, out, opts)
+    else await protectPdf(file.path, out, opts.password)
+    return { path: out, name: `${base}-${tool === 'edit-pdf' ? 'edited' : 'protected'}.pdf` }
+  }
   if (tool === 'word-to-pdf' || tool === 'compress-pdf') {
     const type = await detectDocType(file.path)
     const ok = tool === 'compress-pdf' ? type === 'pdf' : type === 'docx' || type === 'doc'
@@ -34,18 +54,11 @@ async function one(tool, file, opts) {
     return { path: out, name: `${base}${tool === 'compress-pdf' ? '-compressed' : ''}.pdf` }
   }
   const inputFormat = await detectFormat(file.path)
-  if (tool === 'resize-image') {
-    if (!['jpeg', 'png', 'webp', 'heic'].includes(inputFormat)) throw new Error(`"${file.name}" is not a supported image.`)
-    const ext = { jpeg: 'jpg', heic: 'jpg', png: 'png', webp: 'webp' }[inputFormat]
-    const out = tmp(ext)
-    await resizeImage({ inputPath: file.path, outputPath: out, inputFormat, ...opts })
-    return { path: out, name: `${base}-resized.${ext}` }
-  }
   if (!IMAGE_TOOLS[tool]?.accepts.includes(inputFormat)) throw new Error(`"${file.name}" is not a supported image.`)
   const { ext } = describeOutput(tool, inputFormat, opts.target)
   const out = tmp(ext)
   await runImageTool({ tool, inputPath: file.path, outputPath: out, inputFormat, ...opts })
-  return { path: out, name: `${base}${tool === 'compress-image' ? '-compressed' : ''}.${ext}` }
+  return { path: out, name: `${base}${tool === 'compress-image' ? '-compressed' : tool === 'resize-image' ? '-resized' : ''}.${ext}` }
 }
 
 ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
@@ -58,21 +71,13 @@ ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
     }
     let result
     let parts
-    if (tool === 'edit-pdf' || tool === 'protect-pdf') {
-      const suffix = tool === 'edit-pdf' ? 'edited' : 'protected'
-      result = { path: tmp('pdf'), name: `${path.parse(inputs[0].name).name}-${suffix}.pdf` }
-      if (tool === 'edit-pdf') await editPdf(inputs[0].path, result.path, opts)
-      else await protectPdf({ inputPath: inputs[0].path, outputPath: result.path, password: opts.password })
-    } else if (tool === 'split-pdf') {
-      result = { path: tmp('pdf'), name: `${path.parse(inputs[0].name).name}-pages.pdf` }
-      await splitPdf(inputs[0].path, result.path, opts.pages)
-    } else if (tool === 'merge-pdf' || tool === 'images-to-pdf') {
+    if (tool === 'merge-pdf' || tool === 'images-to-pdf') {
       result = { path: tmp('pdf'), name: tool === 'merge-pdf' ? 'merged.pdf' : 'images.pdf' }
       const run = tool === 'merge-pdf' ? mergePdfs : imagesToPdf
       await run(inputs.map((i) => i.path), result.path)
     } else {
       const outs = []
-      for (const input of inputs) outs.push(await one(tool, input, opts))
+      for (const input of inputs) outs.push(...[await one(tool, input, opts)].flat())
       if (outs.length === 1) result = outs[0]
       else {
         parts = outs
@@ -90,11 +95,23 @@ ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
     } }
   } catch (err) {
     const message = err.code === 'TOOL_MISSING'
-      ? 'This tool needs LibreOffice (Word to PDF) or Ghostscript (Compress PDF). Install it, then restart FileForge.'
+      ? 'This tool needs LibreOffice (Word to PDF), Ghostscript (Compress PDF) or qpdf (Protect PDF). Install it, then restart FileForge.'
       : err.message
     return { error: message }
   } finally {
     await Promise.all(inputs.map((i) => fs.rm(i.path, { force: true })))
+  }
+})
+
+ipcMain.handle('pages', async (_e, data) => {
+  const p = tmp('input')
+  try {
+    await fs.writeFile(p, Buffer.from(data))
+    return await countPages(p)
+  } catch {
+    return null // the real error is shown when the tool runs
+  } finally {
+    await fs.rm(p, { force: true })
   }
 })
 
@@ -107,22 +124,12 @@ ipcMain.handle('preview', async (_e, id, index = 0) => {
 ipcMain.handle('save', async (_e, id) => {
   const job = jobs.get(id)
   if (!job) return
-  const { filePath } = await dialog.showSaveDialog({ defaultPath: path.join(await lastFolder(), job.name) })
+  const { filePath } = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), job.name) })
   if (!filePath) return
   await fs.copyFile(job.path, filePath)
-  await fs.writeFile(settingsFile(), JSON.stringify({ folder: path.dirname(filePath) }))
   const item = { id: randomUUID(), path: filePath, date: Date.now() }
   await writeHistory([item, ...(await readHistory()).filter((h) => h.path !== filePath)].slice(0, 100))
 })
-
-const settingsFile = () => path.join(app.getPath('userData'), 'settings.json')
-const lastFolder = async () => {
-  try {
-    const { folder } = JSON.parse(await fs.readFile(settingsFile(), 'utf8'))
-    if (existsSync(folder)) return folder
-  } catch { /* first run */ }
-  return app.getPath('downloads')
-}
 
 // History holds only where each result was saved, never the file contents.
 const historyFile = () => path.join(app.getPath('userData'), 'history.json')
@@ -145,6 +152,11 @@ const EMAIL = 'mailto:zakariaxwhoami44936@gmail.com'
 // Tells the tool page which helper program is not installed.
 const onPath = (name) => (process.env.PATH || '').split(path.delimiter).some((d) => existsSync(path.join(d, name)))
 const HELPERS = {
+  'protect-pdf': {
+    name: 'qpdf (64-bit)',
+    url: 'https://github.com/qpdf/qpdf/releases/latest',
+    found: () => (process.env.QPDF_PATH ? existsSync(process.env.QPDF_PATH) : onPath('qpdf.exe')),
+  },
   'word-to-pdf': {
     name: 'LibreOffice',
     url: 'https://www.libreoffice.org/download/',
@@ -156,8 +168,6 @@ const HELPERS = {
     found: () => (process.env.GS_PATH ? existsSync(process.env.GS_PATH) : onPath('gswin64c.exe')),
   },
 }
-HELPERS['protect-pdf'] = HELPERS['compress-pdf']
-
 ipcMain.handle('missing', (_e, tool) => {
   const helper = process.platform === 'win32' && HELPERS[tool]
   return helper && !helper.found() ? { name: helper.name, url: helper.url } : null

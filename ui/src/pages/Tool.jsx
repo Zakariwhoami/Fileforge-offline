@@ -39,6 +39,23 @@ const buttonPrimary =
 const buttonSecondary =
   'rounded-xl border border-slate-200 bg-surface px-5 py-2.5 font-medium text-slate-700 hover:bg-slate-50'
 
+const optionBox = 'space-y-3 rounded-2xl border border-slate-200 bg-surface p-5'
+
+function Field({ label, value, onChange, type = 'text', placeholder }) {
+  return (
+    <label className="block text-sm font-medium text-slate-700">
+      {label}
+      <input
+        type={type}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-3 py-2 text-slate-900"
+      />
+    </label>
+  )
+}
+
 function ToolWorkspace({ toolId }) {
   const tool = toolById[toolId]
   const { user } = useAuth()
@@ -55,6 +72,28 @@ function ToolWorkspace({ toolId }) {
   const [usage, setUsage] = useState(null)
   const [limitHit, setLimitHit] = useState(false)
   const [missing, setMissing] = useState(null)
+  const [ranges, setRanges] = useState('')
+  const [remove, setRemove] = useState('')
+  const [rotate, setRotate] = useState('')
+  const [angle, setAngle] = useState(90)
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [pageCount, setPageCount] = useState(null)
+  const [width, setWidth] = useState('')
+  const [height, setHeight] = useState('')
+  const [percent, setPercent] = useState('')
+
+  const needsPages = toolId === 'split-pdf' || toolId === 'edit-pdf'
+  useEffect(() => {
+    setPageCount(null)
+    if (!needsPages || !files[0]) return
+    let stale = false
+    files[0].arrayBuffer()
+      .then((data) => window.fileforge.pages?.(data))
+      .then((n) => !stale && setPageCount(n))
+      .catch(() => {})
+    return () => { stale = true }
+  }, [needsPages, files])
 
   useEffect(() => {
     window.fileforge.missing?.(toolId).then(setMissing).catch(() => {})
@@ -152,6 +191,10 @@ function ToolWorkspace({ toolId }) {
         quality: tool.hasQuality ? quality : undefined,
         target: tool.hasTarget ? target : undefined,
         level: tool.hasLevel ? level : undefined,
+        ...(toolId === 'resize-image' && { width, height, percent }),
+        ...(toolId === 'split-pdf' && { ranges }),
+        ...(toolId === 'edit-pdf' && { remove, rotate, angle }),
+        ...(toolId === 'protect-pdf' && { password }),
       })
       setJob(result.job)
       setUsage(result.usage)
@@ -181,14 +224,27 @@ function ToolWorkspace({ toolId }) {
     setTarget('')
     setJob(null)
     setError('')
+    setRanges('')
+    setWidth('')
+    setHeight('')
+    setPercent('')
+    setRemove('')
+    setRotate('')
+    setPassword('')
+    setConfirm('')
     if (inputRef.current) inputRef.current.value = ''
   }
 
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
   const saved = job && job.outputBytes != null ? job.inputBytes - job.outputBytes : 0
   const isZip = job?.outputName?.endsWith('.zip')
+  const optionsReady =
+    toolId === 'edit-pdf' ? Boolean(remove.trim() || rotate.trim())
+    : toolId === 'resize-image' ? [width, height, percent].some((v) => Number(v) > 0)
+    : toolId === 'protect-pdf' ? Boolean(password) && password === confirm
+    : true
   const canRun =
-    !missing && files.length >= minFiles && !busy && !(tool.hasTarget && !target)
+    !missing && files.length >= minFiles && !busy && !(tool.hasTarget && !target) && optionsReady
 
   return (
     <div className="min-h-dvh bg-slate-50">
@@ -532,6 +588,55 @@ function ToolWorkspace({ toolId }) {
                   className="mt-3 w-full accent-blue-600"
                 />
                 <p className="mt-2 text-xs text-slate-500">Lower quality gives a smaller file.</p>
+              </div>
+            )}
+
+            {files.length > 0 && toolId === 'resize-image' && (
+              <div className={optionBox}>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Width in pixels" type="number" value={width} onChange={(v) => { setWidth(v); setPercent('') }} placeholder="Example: 1200" />
+                  <Field label="Height in pixels" type="number" value={height} onChange={(v) => { setHeight(v); setPercent('') }} placeholder="Optional" />
+                </div>
+                <Field label="Or a percentage of the original" type="number" value={percent} onChange={(v) => { setPercent(v); setWidth(''); setHeight('') }} placeholder="Example: 50" />
+                <p className="text-xs text-slate-500">The picture is never stretched. With both sides filled in, it fits inside that size.</p>
+              </div>
+            )}
+
+            {files.length > 0 && toolId === 'split-pdf' && (
+              <div className={optionBox}>
+                {pageCount && <p className="text-sm text-slate-500">This PDF has {pageCount} page{pageCount === 1 ? '' : 's'}.</p>}
+                <Field label="Page ranges" value={ranges} onChange={setRanges} placeholder="Example: 1-3, 4-6" />
+                <p className="text-xs text-slate-500">Each range becomes one file. Leave empty to get one file per page.</p>
+              </div>
+            )}
+
+            {files.length > 0 && toolId === 'edit-pdf' && (
+              <div className={optionBox}>
+                {pageCount && <p className="text-sm text-slate-500">This PDF has {pageCount} page{pageCount === 1 ? '' : 's'}.</p>}
+                <Field label="Pages to delete" value={remove} onChange={setRemove} placeholder="Example: 2, 5-7" />
+                <Field label="Pages to rotate" value={rotate} onChange={setRotate} placeholder="Example: 1, 3 or all" />
+                <div className="flex flex-wrap gap-2">
+                  {[[90, 'Turn right'], [180, 'Upside down'], [270, 'Turn left']].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setAngle(value)}
+                      aria-pressed={angle === value}
+                      className={`rounded-lg border px-4 py-2 text-sm font-semibold ${angle === value ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 bg-surface text-slate-700'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {files.length > 0 && toolId === 'protect-pdf' && (
+              <div className={optionBox}>
+                <Field label="Password" type="password" value={password} onChange={setPassword} />
+                <Field label="Type the password again" type="password" value={confirm} onChange={setConfirm} />
+                {confirm && password !== confirm && <p className="text-xs text-danger">The passwords do not match.</p>}
+                <p className="text-xs text-slate-500">Keep it safe. A forgotten password cannot be recovered here.</p>
               </div>
             )}
 
