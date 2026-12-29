@@ -5,5 +5,7 @@ contextBridge.exposeInMainWorld('fileforge', {
   history: () => ipcRenderer.invoke('history'),
   forget: (id) => ipcRenderer.invoke('forget', id),
   reveal: (id) => ipcRenderer.invoke('reveal', id),
+  missing: (tool) => ipcRenderer.invoke('missing', tool),
+  preview: (id, index) => ipcRenderer.invoke('preview', id, index),
   save: (id) => ipcRenderer.invoke('save', id),
 })

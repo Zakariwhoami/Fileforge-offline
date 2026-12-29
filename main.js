@@ -50,6 +50,7 @@ ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
       inputs.push({ name: f.name, path: p })
     }
     let result
+    let parts
     if (tool === 'merge-pdf' || tool === 'images-to-pdf') {
       result = { path: tmp('pdf'), name: tool === 'merge-pdf' ? 'merged.pdf' : 'images.pdf' }
       const run = tool === 'merge-pdf' ? mergePdfs : imagesToPdf
@@ -59,13 +60,14 @@ ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
       for (const input of inputs) outs.push(await one(tool, input, opts))
       if (outs.length === 1) result = outs[0]
       else {
+        parts = outs
         result = { path: tmp('zip'), name: 'fileforge-files.zip' }
         const entries = outs.map((o, i) => ({ path: o.path, name: `${i + 1}-${o.name}` }))
         await zipFiles(entries, result.path)
       }
     }
     const id = randomUUID()
-    jobs.set(id, result)
+    jobs.set(id, { ...result, parts: parts || [result] })
     return { job: {
       id, outputName: result.name,
       inputBytes: files.reduce((s, f) => s + f.data.byteLength, 0),
@@ -79,6 +81,12 @@ ipcMain.handle('process', async (_e, { files, tool, ...opts }) => {
   } finally {
     await Promise.all(inputs.map((i) => fs.rm(i.path, { force: true })))
   }
+})
+
+ipcMain.handle('preview', async (_e, id, index = 0) => {
+  const part = jobs.get(id)?.parts[index]
+  if (!part) return null
+  return { names: jobs.get(id).parts.map((p) => p.name), name: part.name, data: await fs.readFile(part.path) }
 })
 
 ipcMain.handle('save', async (_e, id) => {
@@ -109,8 +117,27 @@ ipcMain.handle('reveal', async (_e, id) => {
 
 // Only these links may leave the app. They open in the user's browser or mail program.
 const EMAIL = 'mailto:zakariaxwhoami44936@gmail.com'
+// Tells the tool page which helper program is not installed.
+const onPath = (name) => (process.env.PATH || '').split(path.delimiter).some((d) => existsSync(path.join(d, name)))
+const HELPERS = {
+  'word-to-pdf': {
+    name: 'LibreOffice',
+    url: 'https://www.libreoffice.org/download/',
+    found: () => existsSync(process.env.SOFFICE_PATH || 'C:\\Program Files\\LibreOffice\\program\\soffice.exe'),
+  },
+  'compress-pdf': {
+    name: 'Ghostscript (64-bit)',
+    url: 'https://ghostscript.com/releases/',
+    found: () => (process.env.GS_PATH ? existsSync(process.env.GS_PATH) : onPath('gswin64c.exe')),
+  },
+}
+ipcMain.handle('missing', (_e, tool) => {
+  const helper = process.platform === 'win32' && HELPERS[tool]
+  return helper && !helper.found() ? { name: helper.name, url: helper.url } : null
+})
+
 ipcMain.handle('open', (_e, url) => {
-  if (url === 'https://github.com/Zakariwhoami' || url === EMAIL || url.startsWith(`${EMAIL}?`)) {
+  if (Object.values(HELPERS).some((h) => h.url === url) || url === 'https://github.com/Zakariwhoami' || url === EMAIL || url.startsWith(`${EMAIL}?`)) {
     return shell.openExternal(url)
   }
 })
@@ -124,7 +151,7 @@ app.whenReady().then(() => {
   const win = new BrowserWindow({
     width: 1100, height: 780, autoHideMenuBar: true,
     icon: path.join(import.meta.dirname, 'build', 'icon.png'),
-    webPreferences: { preload: path.join(import.meta.dirname, 'preload.cjs') },
+    webPreferences: { plugins: true, preload: path.join(import.meta.dirname, 'preload.cjs') },
   })
   win.loadFile(path.join(import.meta.dirname, 'dist', 'index.html'))
 })

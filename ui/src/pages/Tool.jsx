@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   UploadCloud,
-  File as FileIcon,
   Download,
   CheckCircle2,
   Lock,
@@ -12,6 +11,7 @@ import {
   X
 } from 'lucide-react'
 
+import Preview, { Thumb } from '../components/Preview'
 import AppHeader from '../components/AppHeader'
 import { useAuth } from '../context/AuthContext'
 import { toolById } from '../tools'
@@ -55,6 +55,11 @@ function ToolWorkspace({ toolId }) {
   const [dragging, setDragging] = useState(false)
   const [usage, setUsage] = useState(null)
   const [limitHit, setLimitHit] = useState(false)
+  const [missing, setMissing] = useState(null)
+
+  useEffect(() => {
+    window.fileforge.missing(toolId).then(setMissing)
+  }, [toolId])
 
   useEffect(() => {
     getUsage().then(setUsage).catch(() => {})
@@ -184,7 +189,7 @@ function ToolWorkspace({ toolId }) {
   const saved = job && job.outputBytes != null ? job.inputBytes - job.outputBytes : 0
   const isZip = job?.outputName?.endsWith('.zip')
   const canRun =
-    files.length >= minFiles && !busy && !(tool.hasTarget && !target)
+    !missing && files.length >= minFiles && !busy && !(tool.hasTarget && !target)
 
   return (
     <div className="min-h-dvh bg-slate-50">
@@ -209,6 +214,19 @@ function ToolWorkspace({ toolId }) {
               </>
             )}
           </p>
+        )}
+
+        {missing && (
+          <div role="alert" className="mt-6 rounded-xl border border-slate-300 bg-surface p-4 text-sm">
+            <p className="font-semibold text-warning">{missing.name} is not installed</p>
+            <p className="mt-1 text-slate-600">
+              This tool needs it. Install it in the default folder, then close and reopen FileForge.
+              Downloading needs internet.
+            </p>
+            <button onClick={() => window.fileforge.open(missing.url)} className="mt-2 font-semibold text-link hover:underline">
+              Download {missing.name}
+            </button>
+          </div>
         )}
 
         {error && (
@@ -259,6 +277,8 @@ function ToolWorkspace({ toolId }) {
             {isZip && (
               <p className="mt-1 text-sm text-slate-600">All your files are inside this ZIP.</p>
             )}
+
+            <Preview key={job.id} job={job} original={files.length === 1 ? files[0] : null} />
 
             {user ? (
               <div className="mt-6 flex flex-wrap gap-3">
@@ -359,11 +379,28 @@ function ToolWorkspace({ toolId }) {
               </div>
             ) : (
               <div className="rounded-2xl border border-slate-200 bg-surface">
-                <ul className="divide-y divide-slate-100">
+                {multiple && (
+                  <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 text-sm">
+                    <span className="text-slate-500">
+                      {files.length} of {maxFiles} files, {formatBytes(totalBytes)}
+                    </span>
+                    {files.length < maxFiles && (
+                      <button
+                        onClick={() => inputRef.current?.click()}
+                        disabled={busy}
+                        className="flex items-center gap-1.5 font-medium text-link hover:underline"
+                      >
+                        <Plus size={16} />
+                        Add more files
+                      </button>
+                    )}
+                  </div>
+                )}
+                <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100 [scrollbar-width:thin]">
                   {files.map((f, i) => (
-                    <li key={`${f.name}-${i}`} className="flex items-center gap-3 p-4">
+                    <li key={`${f.name}-${f.size}-${f.lastModified}-${i}`} className="flex items-center gap-3 p-4">
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-link">
-                        <FileIcon size={20} />
+                        <Thumb file={f} />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-medium text-slate-900">
@@ -404,23 +441,6 @@ function ToolWorkspace({ toolId }) {
                   ))}
                 </ul>
 
-                {multiple && (
-                  <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-sm">
-                    <span className="text-slate-500">
-                      {files.length} of {maxFiles} files, {formatBytes(totalBytes)}
-                    </span>
-                    {files.length < maxFiles && (
-                      <button
-                        onClick={() => inputRef.current?.click()}
-                        disabled={busy}
-                        className="flex items-center gap-1.5 font-medium text-link hover:underline"
-                      >
-                        <Plus size={16} />
-                        Add more files
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
             )}
 
